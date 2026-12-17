@@ -9,6 +9,15 @@ export class BaiduAuditProvider implements AuditProvider {
   private accessToken: string | null = null;
   private tokenExpiresAt: number = 0; // 时间戳，毫秒
 
+  private sanitizeErrorMessage(error: any): string {
+    const raw =
+      error?.response?.data?.error_description ||
+      error?.response?.data?.error_msg ||
+      error?.message ||
+      '未知错误';
+    return String(raw).replace(/\?[^\s]*/g, '?[redacted]');
+  }
+
   private async getAccessToken(): Promise<string> {
     const { apiKey, secretKey } = config.baidu;
     if (!apiKey || !secretKey) {
@@ -39,8 +48,9 @@ export class BaiduAuditProvider implements AuditProvider {
         throw new Error(response.data.error_description || '获取百度 Token 失败');
       }
     } catch (error: any) {
-      console.error('百度智能云获取 AccessToken 错误:', error.message || error);
-      throw new Error(`获取百度 Token 异常: ${error.message || '未知错误'}`);
+      const safeMsg = this.sanitizeErrorMessage(error);
+      console.error('百度智能云获取 AccessToken 错误:', safeMsg);
+      throw new Error(`获取百度 Token 异常: ${safeMsg}`);
     }
   }
 
@@ -197,9 +207,10 @@ export class BaiduAuditProvider implements AuditProvider {
         throw new Error(`百度审核服务异常或无法判定 (conclusionType: ${data.conclusionType}, conclusion: ${data.conclusion || '无法判定'})`);
       }
     } catch (error: any) {
-      console.error('百度文本审核服务请求异常:', error.message || error);
+      const safeMsg = this.sanitizeErrorMessage(error);
+      console.error('百度文本审核服务请求异常:', safeMsg);
       // 抛出错误以触发 AuditManager 的本地降级过滤机制，保证在云服务异常时留言板依然能使用本地词库脱敏放行
-      throw new Error(`百度云文本审核接口调用失败 (${error.message || '网络异常'})`);
+      throw new Error(`百度云文本审核接口调用失败 (${safeMsg})`);
     }
   }
 }

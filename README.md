@@ -105,10 +105,19 @@ pnpm --filter server build
 
 ```nginx
 server {
-    listen 80;
-    server_name localhost; # 或者是您的域名 (例如 example.com)
+    server_name your-domain.com; # 替换为您的域名
 
-     # 启用 Gzip 压缩以极大降低前端 JS/CSS 在传输中的网络消耗
+    root /var/www/messageboard/client/dist; # 替换为前端编译产物在服务器上的绝对路径
+    index index.html index.htm;
+
+    # 隐藏 Nginx 版本号 & 基础安全响应头
+    server_tokens off;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    # 启用 Gzip 压缩以极大降低前端 JS/CSS 在传输中的网络消耗
     gzip on;
     gzip_min_length 1k;
     gzip_comp_level 6;
@@ -117,12 +126,15 @@ server {
 
     # 限制上传内容大小 (留言最长 500 字，接口包极小，限制为 1M 足够)
     client_max_body_size 1m;
-    
+
+    # 禁止访问所有隐藏文件（如 .env、.git 等）
+    location ~ /\. {
+        deny all;
+    }
+
     # 1. 托管前端静态页面 (Vite 编译输出在 client/dist 目录下)
     location / {
-        root /var/www/messageboard/client/dist; # 替换为前端代码在服务器上的绝对路径
-        index index.html;
-        try_files $uri $uri/ /index.html; # 支持 Vue-Router 单页面路由防 404
+        try_files $uri $uri/ /index.html; # 支持单页面应用路由防 404
 
         # 针对打包后的 JS/CSS 等静态资源设置 7 天强缓存
         location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg)$ {
@@ -135,13 +147,39 @@ server {
     location /api/ {
         proxy_pass http://127.0.0.1:4001; # 代理到本地运行的 Express 端口
         proxy_http_version 1.1;
-        
-        # 传递客户端真实 IP
+
+        # 反代超时保护（后端 LLM 审核超时为 10s）
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 15s;
+
+        # 传递客户端真实 IP（直连服务器时使用 $remote_addr 防伪造；若前置 CDN 请改用 $proxy_add_x_forwarded_for）
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
+
+    # 错误页面配置
+    error_page 500 502 503 504 /50x.html;
+    location = /50x.html {
+        root /usr/share/nginx/html;
+    }
+
+    listen 443 ssl; # managed by Certbot
+    ssl_certificate /etc/letsencrypt/live/your-domain.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/your-domain.com/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+}
+
+server {
+    if ($host = your-domain.com) {
+        return 301 https://$host$request_uri;
+    }
+
+    server_name your-domain.com;
+    listen 80;
+    return 404;
 }
 ```
 

@@ -25,19 +25,49 @@ const app = express();
 app.set('trust proxy', 1);
 
 // 配置中间件
-app.use(cors());
-app.use(express.json());
+const allowedOrigins = config.corsOrigins.length > 0
+  ? config.corsOrigins
+  : ['http://localhost:5173', 'http://127.0.0.1:5173'];
+
+app.use(cors({ origin: allowedOrigins }));
+app.use(express.json({ limit: '16kb' }));
 
 // 接口限流中间件：同一个 IP 1 分钟最多请求 30 次 /api 接口，防暴力爬取和恶意刷屏
 const apiLimiter = rateLimit({
   windowMs: 1 * 60 * 1000, // 1 分钟
-  max: 30, // 限制 30 次
+  limit: 30, // 限制 30 次
   message: {
     success: false,
     message: 'Too many requests, please try again later. 请求过于频繁，请稍后再试。'
   },
   standardHeaders: true, // 返回 RateLimit-* 头
   legacyHeaders: false, // 禁用旧的 X-RateLimit-* 头
+});
+
+// 发帖专项限流：同一 IP 每分钟最多提交 3 次留言，防止恶意刷屏与审核额度盗刷
+const postMessageLimiter = rateLimit({
+  windowMs: 1 * 60 * 1000,
+  limit: 3,
+  message: {
+    success: false,
+    message: '留言过于频繁，请 1 分钟后再试。'
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// 管理后台防爆破限流：连续认证失败 5 次锁定 15 分钟
+const adminAuthLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (_req, res) => res.statusCode !== 401 && res.statusCode !== 403,
+  message: {
+    success: false,
+    message: '管理员认证失败次数过多，请 15 分钟后再试。'
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
 });
 
 // 安全防护中间件：防浏览器直接输入 URL 访问（仅允许携带特定自定义 Header 的 AJAX 请求）
@@ -84,8 +114,17 @@ app.get('/api/messages', async (req, res) => {
   }
 });
 
+const isValidHexColor = (c: unknown): c is string =>
+  typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c);
+
+function isValidAdminToken(token: string, expected: string): boolean {
+  const tokenHash = crypto.createHash('sha256').update(token).digest();
+  const expectedHash = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(tokenHash, expectedHash);
+}
+
 // 提交新留言
-app.post('/api/messages', async (req, res): Promise<any> => {
+app.post('/api/messages', postMessageLimiter, async (req, res): Promise<any> => {
   try {
     const { content, nickname, color, size } = req.body;
 
@@ -100,10 +139,10 @@ app.post('/api/messages', async (req, res): Promise<any> => {
       ? nickname.trim() 
       : '匿名';
 
-    // 默认提供一些赛博霓虹色彩以防前端未传
+    // 默认提供一些赛博霓虹色彩以防前端未传或格式非法
     const defaultColors = ['#ff007f', '#00f0ff', '#ffb700', '#ab00ff', '#00ff66'];
-    const msgColor = (color && typeof color === 'string') 
-      ? color 
+    const msgColor = isValidHexColor(color)
+      ? color
       : defaultColors[Math.floor(Math.random() * defaultColors.length)];
 
     const msgSize = (typeof size === 'number' && size >= 1 && size <= 5) ? size : 1;
@@ -173,7 +212,7 @@ app.post('/api/messages', async (req, res): Promise<any> => {
       try {
         const { content, nickname, color, size } = req.body;
         const name = (nickname && typeof nickname === 'string' && nickname.trim() !== '') ? nickname.trim() : '匿名';
-        const msgColor = (color && typeof color === 'string') ? color : '#00f0ff';
+        const msgColor = isValidHexColor(color) ? color : '#00f0ff';
         const msgSize = (typeof size === 'number' && size >= 1 && size <= 5) ? size : 1;
 
         console.warn(`[POST /api/messages] 并发捕获：大模型每日调用已达上限，转存至 unreviewed_messages 表`);
@@ -194,7 +233,7 @@ app.post('/api/messages', async (req, res): Promise<any> => {
       }
     }
 
-    console.error('提交留言错误:', error);
+    console.error('提交留言错误:', error?.message || '未知错误');
     return res.status(500).json({
       success: false,
       message: '服务器处理留言异常'
@@ -202,10 +241,28 @@ app.post('/api/messages', async (req, res): Promise<any> => {
   }
 });
 
+// 挂载后台防爆破限流中间件
+app.use('/api/admin', adminAuthLimiter);
+
 // 管理员权限校验中间件
 const adminAuth = (req: express.Request, res: express.Response, next: express.NextFunction): any => {
-  const token = (req.headers['x-admin-token'] as string) || req.headers['authorization']?.replace('Bearer ', '');
-  if (!token || token !== config.adminKey) {
+  if (!config.adminKey) {
+    return res.status(503).json({
+      success: false,
+      message: '管理后台未配置安全密钥，已禁止登录'
+    });
+  }
+
+  const rawAuth = req.headers['authorization'];
+  const bearerToken = typeof rawAuth === 'string' && rawAuth.startsWith('Bearer ')
+    ? rawAuth.slice(7).trim()
+    : '';
+  const headerToken = typeof req.headers['x-admin-token'] === 'string'
+    ? req.headers['x-admin-token'].trim()
+    : '';
+  const token = headerToken || bearerToken;
+
+  if (!token || !isValidAdminToken(token, config.adminKey)) {
     return res.status(401).json({
       success: false,
       message: '管理员口令错误或未提供'
@@ -305,10 +362,14 @@ async function startServer() {
       console.log(`[定时归档] 已将 ${moved} 条过期违禁留言移至 hidden_messages`);
     });
 
-    app.listen(config.port, () => {
+    if (!config.adminKey) {
+      console.warn('[安全提示] 未配置 ADMIN_KEY，管理后台登录已自动禁用。');
+    }
+
+    app.listen(config.port, config.host, () => {
       console.log(`=========================================`);
       console.log(`  3D Message Board Server is running!    `);
-      console.log(`  Local URL: http://localhost:${config.port} `);
+      console.log(`  Local URL: http://${config.host}:${config.port} `);
       console.log(`=========================================`);
     });
   } catch (error) {

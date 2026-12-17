@@ -78,7 +78,7 @@ class AuditManager implements AuditProvider {
         if (e.message && e.message.includes('今日大模型调用已达上限')) {
           throw e;
         }
-        console.error(`[AuditManager] 外部审核服务 [${config.auditProvider}] 异常, 信任本地初筛通过结果:`, e.message || e);
+        console.error(`[AuditManager] 外部审核服务 [${config.auditProvider}] 异常, 信任本地初筛通过结果:`, e?.message || '未知错误');
         // 云端接口异常时 Fallback 信任本地初筛结果
         return {
           passed: true,

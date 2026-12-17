@@ -5,7 +5,12 @@ import path from 'path';
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
 export const config = {
+  host: process.env.HOST || '127.0.0.1',
   port: parseInt(process.env.PORT || '3000', 10),
+  corsOrigins: (process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean),
   auditProvider: (process.env.AUDIT_PROVIDER || 'local').toLowerCase(),
   
   baidu: {
@@ -26,7 +31,7 @@ export const config = {
     dailyLimit: parseInt(process.env.LLM_DAILY_LIMIT || '1000', 10),
   },
 
-  adminKey: process.env.ADMIN_KEY || 'admin123',
+  adminKey: (process.env.ADMIN_KEY || '').trim(),
 
   dbPath: path.resolve(__dirname, '../../database.db'),
 };
